@@ -4,11 +4,11 @@ A borderless, per-pixel transparent horizontal desktop countdown widget featurin
 
 ![All Themes Showcase](screenshots/all-themes-showcase.png)
 
-## Install & Run (No Python Required)
+## Download & Install (No Python Required)
 
-Download from **Releases** (or build locally with `build.ps1`):
-- **Windows Installer (`DoomsdayCountdownWidget-Setup.exe`)**: Installs per-user under `%LOCALAPPDATA%\Programs\DoomsdayCountdownWidget` with Start Menu shortcuts and clean uninstallation.
-- **Portable Zip (`DoomsdayCountdownWidget-win64.zip`)**: Extract anywhere and run `DoomsdayWidget.exe` (fast `--onedir` bundle with zero `%TEMP%` extraction delay on boot).
+Download the latest Windows build from **[GitHub Releases](https://github.com/sankalpsana/doomsday-countdown-widget/releases/latest)**:
+- **[Download Installer (`DoomsdayCountdownWidget-Setup.exe`)](https://github.com/sankalpsana/doomsday-countdown-widget/releases/latest/download/DoomsdayCountdownWidget-Setup.exe)** — Installs per-user under `%LOCALAPPDATA%\Programs\DoomsdayCountdownWidget` with Start Menu shortcuts and clean uninstallation.
+- **[Download Portable Zip (`DoomsdayCountdownWidget-win64.zip`)](https://github.com/sankalpsana/doomsday-countdown-widget/releases/latest/download/DoomsdayCountdownWidget-win64.zip)** — Extract anywhere and run `DoomsdayWidget.exe` (fast `--onedir` bundle with zero `%TEMP%` extraction delay on boot).
   > *Note:* Because the binary is unsigned, Windows SmartScreen may show a one-time *"Windows protected your PC"* prompt on first download — click **More info → Run anyway**.
 
 ## Run from Source (Python 3.10+)
