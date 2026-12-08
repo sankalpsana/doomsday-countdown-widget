@@ -2,18 +2,54 @@
 
 from __future__ import annotations
 
-import json
-import os
-import sys
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+import getpass
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import winreg
+from xml.sax.saxutils import escape as xml_escape
 
-APP_DIR = Path(__file__).resolve().parent
-CONFIG_PATH = APP_DIR / "config.json"
+IS_FROZEN = getattr(sys, "frozen", False)
+APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent
+BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", APP_DIR))
+ASSETS_DIR = BUNDLE_DIR / "assets"
+
 STARTUP_VBS_NAME = "DoomsdayCountdownWidget.vbs"
+TASK_NAME = "DoomsdayCountdownWidget"
+RUN_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_REG_VALUE = "DoomsdayCountdownWidget"
+
 VALID_SCALES = (0.8, 1.0, 1.25)
 VALID_CYCLE_SECONDS = (5, 10, 20, 30)
+
+
+def _is_dir_writable(folder: Path) -> bool:
+    try:
+        probe = folder / ".write_probe.tmp"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _resolve_config_path() -> Path:
+    """Keep config.json next to the app when writable; otherwise use %LOCALAPPDATA%."""
+    local_cfg = APP_DIR / "config.json"
+    if not IS_FROZEN or local_cfg.exists() or _is_dir_writable(APP_DIR):
+        return local_cfg
+    appdata_local = Path(os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local")))
+    cfg_dir = appdata_local / "DoomsdayCountdownWidget"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    return cfg_dir / "config.json"
+
+
+CONFIG_PATH = _resolve_config_path()
 
 
 def _default_target_str() -> str:
@@ -42,7 +78,7 @@ class WidgetConfig:
     opacity: float = 0.94
     theme_mode: str = "cycle"
     theme_cycle_seconds: int = 10
-    pause_on_hover: bool = True
+    pause_on_hover: bool = False
     show_progress_bar: bool = True
 
     def __post_init__(self) -> None:
@@ -84,7 +120,7 @@ def load_config() -> WidgetConfig:
             opacity=float(raw.get("opacity", 0.94)),
             theme_mode=str(raw.get("theme_mode", "cycle")),
             theme_cycle_seconds=int(raw.get("theme_cycle_seconds", 10)),
-            pause_on_hover=bool(raw.get("pause_on_hover", True)),
+            pause_on_hover=bool(raw.get("pause_on_hover", False)),
             show_progress_bar=bool(raw.get("show_progress_bar", True)),
         )
         if "countdown_start" not in raw:
@@ -98,6 +134,7 @@ def load_config() -> WidgetConfig:
 
 def save_config(cfg: WidgetConfig) -> None:
     """Persist configuration to config.json."""
+    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     CONFIG_PATH.write_text(
         json.dumps(asdict(cfg), indent=2),
         encoding="utf-8",
@@ -157,14 +194,9 @@ def compute_progress(start_str: str, target_str: str) -> float | None:
 
 
 def get_startup_vbs_path() -> Path:
-    """Return the Startup folder VBScript path for auto-start with Windows."""
+    """Return the legacy Startup folder VBScript path."""
     appdata = os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))
     return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / STARTUP_VBS_NAME
-
-
-def is_autostart_enabled() -> bool:
-    """Check whether the Startup launcher currently exists."""
-    return get_startup_vbs_path().exists()
 
 
 def _find_pythonw() -> str:
@@ -175,27 +207,148 @@ def _find_pythonw() -> str:
     return sys.executable
 
 
-def build_silent_vbs_content() -> str:
-    """Build VBScript content that launches widget.py without a console window."""
-    pythonw = _find_pythonw().replace('"', '""')
-    widget_py = str(APP_DIR / "widget.py").replace('"', '""')
-    return (
-        'Set WshShell = CreateObject("WScript.Shell")\n'
-        f'WshShell.CurrentDirectory = "{str(APP_DIR).replace(chr(34), chr(34)*2)}"\n'
-        f'WshShell.Run """{pythonw}"" ""{widget_py}""", 0, False\n'
+def _autostart_command_parts() -> tuple[str, str, str]:
+    """Return (executable, arguments, working_dir) for direct fast startup."""
+    if IS_FROZEN:
+        return str(Path(sys.executable).resolve()), "", str(APP_DIR)
+    return _find_pythonw(), f'"{APP_DIR / "widget.py"}"', str(APP_DIR)
+
+
+def _run_hidden(args: list[str]) -> subprocess.CompletedProcess[str]:
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(
+        args,
+        capture_output=True,
+        text=True,
+        timeout=5,
+        creationflags=flags,
     )
 
 
-def set_autostart(enabled: bool) -> bool:
-    """Enable or disable automatic launch on Windows login."""
-    startup_path = get_startup_vbs_path()
+def _has_scheduled_task() -> bool:
+    try:
+        res = _run_hidden(["schtasks", "/Query", "/TN", TASK_NAME])
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def _has_run_registry_entry() -> bool:
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_READ) as key:
+            winreg.QueryValueEx(key, RUN_REG_VALUE)
+            return True
+    except OSError:
+        return False
+
+
+def _set_run_registry_entry(enabled: bool) -> bool:
     try:
         if enabled:
-            startup_path.parent.mkdir(parents=True, exist_ok=True)
-            startup_path.write_text(build_silent_vbs_content(), encoding="utf-8")
+            cmd, args, _ = _autostart_command_parts()
+            full_cmd = f'"{cmd}" {args}'.strip()
+            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH) as key:
+                winreg.SetValueEx(key, RUN_REG_VALUE, 0, winreg.REG_SZ, full_cmd)
         else:
-            if startup_path.exists():
-                startup_path.unlink()
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_PATH, 0, winreg.KEY_SET_VALUE) as key:
+                try:
+                    winreg.DeleteValue(key, RUN_REG_VALUE)
+                except FileNotFoundError:
+                    pass
         return True
     except OSError:
         return False
+
+
+def _create_fast_logon_task() -> bool:
+    """Create a zero-delay ONLOGON Windows Scheduled Task running at normal priority."""
+    domain = os.environ.get("USERDOMAIN", "")
+    user_id = f"{domain}\\{getpass.getuser()}" if domain else getpass.getuser()
+    cmd, args, work_dir = _autostart_command_parts()
+    args_xml = f"\n      <Arguments>{xml_escape(args)}</Arguments>" if args else ""
+
+    xml = f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <LogonTrigger>
+      <Enabled>true</Enabled>
+      <UserId>{xml_escape(user_id)}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author">
+      <UserId>{xml_escape(user_id)}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>false</AllowHardTerminate>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{xml_escape(cmd)}</Command>{args_xml}
+      <WorkingDirectory>{xml_escape(work_dir)}</WorkingDirectory>
+    </Exec>
+  </Actions>
+</Task>"""
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile("w", suffix=".xml", encoding="utf-16", delete=False) as tf:
+            tf.write(xml)
+            tmp_path = Path(tf.name)
+        res = _run_hidden(["schtasks", "/Create", "/TN", TASK_NAME, "/XML", str(tmp_path), "/F"])
+        return res.returncode == 0
+    except Exception:
+        return False
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def _delete_scheduled_task() -> None:
+    try:
+        _run_hidden(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
+    except Exception:
+        pass
+
+
+def is_autostart_enabled() -> bool:
+    """Check whether Windows auto-start is enabled via Scheduled Task, Run key, or legacy VBS."""
+    return _has_scheduled_task() or _has_run_registry_entry() or get_startup_vbs_path().exists()
+
+
+def set_autostart(enabled: bool) -> bool:
+    """Enable or disable fast automatic launch on Windows login."""
+    legacy_vbs = get_startup_vbs_path()
+    try:
+        if legacy_vbs.exists():
+            legacy_vbs.unlink()
+    except OSError:
+        pass
+
+    if enabled:
+        if _create_fast_logon_task():
+            _set_run_registry_entry(False)
+            return True
+        return _set_run_registry_entry(True)
+
+    _delete_scheduled_task()
+    return _set_run_registry_entry(False)
+
+
+def migrate_legacy_autostart() -> None:
+    """Upgrade any legacy Startup-folder .vbs entry to the faster ONLOGON task automatically."""
+    if get_startup_vbs_path().exists():
+        set_autostart(True)

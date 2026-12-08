@@ -7,6 +7,7 @@ import ctypes
 from ctypes import wintypes
 from datetime import date, datetime, timedelta
 import math
+import sys
 import time
 import tkinter as tk
 from tkinter import messagebox
@@ -20,6 +21,7 @@ from config import (
     compute_remaining,
     is_autostart_enabled,
     load_config,
+    migrate_legacy_autostart,
     parse_target_datetime,
     save_config,
     set_autostart,
@@ -73,6 +75,7 @@ class DoomsdayWidgetApp:
 
     def __init__(self) -> None:
         enable_dpi_awareness()
+        migrate_legacy_autostart()
         self.cfg: WidgetConfig = load_config()
         self._last_render_key: tuple | None = None
         self._drag_origin: tuple[int, int, int, int] | None = None
@@ -447,10 +450,6 @@ class DoomsdayWidgetApp:
         ms_until_trans = max(16, int((trans_start - in_slot) * 1000) + 5)
         return cur_key, None, 0.0, ms_until_trans
 
-    def _active_theme_key(self) -> str:
-        cur_key, _, _, _ = self._active_theme_state()
-        return cur_key
-
     def _set_theme_mode(self, mode: str) -> None:
         prev_key = self._last_settled_theme
         self._hover_started_at = None
@@ -539,7 +538,7 @@ class DoomsdayWidgetApp:
         ok = set_autostart(desired)
         if not ok:
             self.var_autostart.set(is_autostart_enabled())
-            messagebox.showerror("Startup Error", "Could not update the Windows Startup folder.")
+            messagebox.showerror("Startup Error", "Could not update Windows auto-start settings.")
 
     def _reset_position(self) -> None:
         self._center_top_position(save=True)
@@ -1136,8 +1135,9 @@ class DoomsdayWidgetApp:
 
 
 if __name__ == "__main__":
-    mutex_handle = acquire_single_instance_mutex()
-    if mutex_handle is None:
+    allow_multiple = "--allow-multiple" in sys.argv
+    mutex_handle = None if allow_multiple else acquire_single_instance_mutex()
+    if not allow_multiple and mutex_handle is None:
         raise SystemExit(0)
     try:
         DoomsdayWidgetApp().run()

@@ -7,6 +7,8 @@ from functools import lru_cache
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from config import ASSETS_DIR
+
 WIDGET_W = 640
 WIDGET_H = 180
 MARGIN = 14
@@ -15,7 +17,6 @@ CANVAS_H = WIDGET_H + MARGIN * 2
 SCALE = 2  # Supersampling factor for smooth anti-aliased geometry
 
 FONTS_DIR = Path("C:/Windows/Fonts")
-ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 THEME_ORDER = ("avengers", "fantastic_four", "xmen", "black_panther")
 

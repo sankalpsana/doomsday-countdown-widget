@@ -1,4 +1,8 @@
 __pycache__/
 *.py[cod]
 *.tmp.*
+*.lnk
 config.json
+.build-venv/
+build/
+dist/
